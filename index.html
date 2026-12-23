@@ -3,9 +3,6 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1.0">
-<link rel="manifest" href="manifest.json">
-<meta name="theme-color" content="#0f172a">
-<link rel="apple-touch-icon" href="icon.png">
 <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet">
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
@@ -1194,6 +1191,83 @@ const updState={
   history:[]
 };
 
+const EXCLUDED_INPUT_RE=/^(avg\s*date\s*cost|all\s*time\s*high|day|date\s*count)$/i;
+const NEEDS_SUB_ORDER=['self care','kebutuhan','online shop','jajan kecil'];
+const isNeedsSubLabel=lbl=>NEEDS_SUB_ORDER.includes(String(lbl||'').trim().toLowerCase());
+
+function updNormalizeSchema(rawData){
+  const data=Object.assign({},rawData||{});
+  const srcCats=Array.isArray(data.categories)?data.categories:[];
+  const needsSubMap=new Map();
+  const normalizedCats=[];
+
+  srcCats.forEach(cat=>{
+    const rawItems=Array.isArray(cat?.items)?cat.items:[];
+    const keptItems=[];
+
+    rawItems.forEach(item=>{
+      const lbl=String(item?.label||'').trim();
+      if(!lbl||EXCLUDED_INPUT_RE.test(lbl))return;
+
+      const kids=(Array.isArray(item?.children)?item.children:[]).filter(ch=>{
+        const chLbl=String(ch?.label||'').trim();
+        return chLbl&&!EXCLUDED_INPUT_RE.test(chLbl);
+      });
+
+      const cleanItem={...item,label:lbl,children:kids};
+
+      if(isNeedsSubLabel(lbl)){
+        const key=lbl.toLowerCase();
+        if(!needsSubMap.has(key))needsSubMap.set(key,cleanItem);
+        return;
+      }
+
+      if(/^needs?$/i.test(lbl)){
+        kids.forEach(ch=>{
+          const k=String(ch.label||'').trim().toLowerCase();
+          if(isNeedsSubLabel(k)&&!needsSubMap.has(k))needsSubMap.set(k,ch);
+        });
+        keptItems.push(cleanItem);
+        return;
+      }
+
+      keptItems.push(cleanItem);
+    });
+
+    if(keptItems.length){
+      normalizedCats.push({...cat,items:keptItems});
+    }
+  });
+
+  const orderedNeedsKids=NEEDS_SUB_ORDER.map(k=>needsSubMap.get(k)).filter(Boolean);
+  let placedNeeds=false;
+
+  normalizedCats.forEach(cat=>{
+    cat.items.forEach(item=>{
+      if(/^needs?$/i.test(item.label)){
+        const existingKeys=new Set((item.children||[]).map(c=>String(c.label||'').trim().toLowerCase()));
+        const merged=[...(item.children||[])];
+        orderedNeedsKids.forEach(ok=>{
+          const k=String(ok.label||'').trim().toLowerCase();
+          if(!existingKeys.has(k)){merged.push(ok);existingKeys.add(k);}
+        });
+        item.children=merged;
+        placedNeeds=true;
+      }
+    });
+  });
+
+  if(!placedNeeds&&orderedNeedsKids.length&&normalizedCats.length){
+    normalizedCats[0].items.unshift({
+      label:'Needs',
+      children:orderedNeedsKids
+    });
+  }
+
+  data.categories=normalizedCats.slice(0,3);
+  return data;
+}
+
 function updTodayWIB(){
   try{return new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Jakarta'}).format(new Date());}
   catch(_){const d=new Date(),p=x=>String(x).padStart(2,'0');return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())}`;}
@@ -1330,17 +1404,18 @@ function updRenderSubItems(){
 function updRenderChildren(){
   const field=$('upd-child-field'),box=$('upd-child-chips'),hint=$('upd-child-hint');
   box.innerHTML='';hint.classList.add('upd-hidden');
-  if(!updState.selectedItem||!updState.selectedItem.children||!updState.selectedItem.children.length){field.classList.add('upd-hidden');return;}
+  const kids=(updState.selectedItem&&updState.selectedItem.children)||[];
+  if(!kids.length){field.classList.add('upd-hidden');return;}
   const isNeeds=/^needs?$/i.test(updState.selectedItem.label);
   const lbl=$('upd-child-label');lbl.innerHTML='';
   lbl.appendChild(document.createTextNode(`5. Breakdown ${updState.selectedItem.label}`));
   if(isNeeds){
-    const badge=document.createElement('span');badge.className='upd-needs-badge';badge.textContent='Highlight Biru di atas Needs';
+    const badge=document.createElement('span');badge.className='upd-needs-badge';badge.textContent='Sub-kategori Needs';
     lbl.appendChild(badge);
-    hint.textContent='Daftar ini dibaca otomatis dari baris highlight biru di atas Needs.';
+    hint.textContent='Pilih Self care, Kebutuhan, Online Shop, atau Jajan kecil.';
     hint.classList.remove('upd-hidden');
   }
-  updState.selectedItem.children.forEach(ch=>{
+  kids.forEach(ch=>{
     const b=document.createElement('button');b.type='button';
     b.className='upd-chip'+(updState.selectedChild&&updState.selectedChild.row===ch.row?' active':'');
     b.textContent=ch.label;
@@ -1371,16 +1446,16 @@ function updFormatErr(err){
   return msg;
 }
 function updApplySchema(data){
-  updState.schema=data;
+  updState.schema=updNormalizeSchema(data);
   updState.selectedCat=null;
   updState.selectedItem=null;
   updState.selectedChild=null;
-  updRenderDates(data.dates||[]);
+  updRenderDates(updState.schema.dates||[]);
   updRenderCategories();
   updRenderSubItems();
   updRenderChildren();
   updUpdatePreview();
-  const cnt=(data.dates||[]).length;
+  const cnt=(updState.schema.dates||[]).length;
   if(cnt>0)updSetMsg('upd-top-status',`Terhubung ke tab Detail (${cnt} tanggal siap dipilih).`,'ok');
   else updSetMsg('upd-top-status','Terhubung, tapi tanggal di tab Detail belum terbaca. Cek fungsi cekStrukturDetail().','err');
 }
